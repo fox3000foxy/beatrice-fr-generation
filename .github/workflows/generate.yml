@@ -1,0 +1,70 @@
+name: Generate French corpus
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        voice: [skye, sebastien, axel, harper, quinn, justus, solara, malo, noe, tristan, lina, maelle, zoe, siwis, tom]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download inputs-v1 -p generation-input.zip
+          unzip -q generation-input.zip -d work
+          cp generate.mjs work/
+      - env:
+          VOICE: ${{ matrix.voice }}
+        run: |
+          cd work
+          workers=$(nproc)
+          if [ "$workers" -gt 4 ]; then workers=4; fi
+          pids=()
+          for ((i=0;i<workers;i++)); do
+            WORKERS=$workers WORKER=$i node generate.mjs &
+            pids+=("$!")
+          done
+          failed=0
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-${{ matrix.voice }}
+          path: |
+            work/train
+            work/validation
+          retention-days: 1
+          if-no-files-found: error
+  validate:
+    needs: generate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: voice-*
+          merge-multiple: true
+          path: corpus
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download inputs-v1 -p generation-input.zip
+          unzip -j generation-input.zip manifest.json voices.json config.json -d corpus
+          cp validate.py corpus/
+          cd corpus
+          python3 validate.py
+          python3 -c 'import json; c=json.load(open("voices.json")); json.dump({"voices":[v["id"] for v in c["voices"]]},open("multispeaker-manifest.json","w"))'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-corpus
+          path: corpus
+          retention-days: 1
